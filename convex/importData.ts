@@ -127,6 +127,25 @@ export const batchInsertProducts = mutation({
         tags: v.optional(v.array(v.string())),
         needsReview: v.optional(v.boolean()),
         reviewReason: v.optional(v.string()),
+        oemSource: v.optional(v.union(
+          v.literal("image"),
+          v.literal("web"),
+          v.literal("manual"),
+          v.literal("unresolved")
+        )),
+        visibleOemNumber: v.optional(v.string()),
+        reviewCodes: v.optional(v.array(v.object({
+          code: v.string(),
+          kind: v.union(v.literal("oem_candidate"), v.literal("secondary_code")),
+          source: v.optional(v.union(
+            v.literal("image"),
+            v.literal("web"),
+            v.literal("manual"),
+            v.literal("unresolved")
+          )),
+          confidence: v.optional(v.number()),
+          evidence: v.optional(v.string()),
+        }))),
       })
     ),
   },
@@ -144,5 +163,75 @@ export const batchInsertProducts = mutation({
     }
 
     return { inserted };
+  },
+});
+
+// Idempotent importer write: update a product with the same shelf code instead of duplicating it.
+export const upsertProductsByShelfCode = mutation({
+  args: {
+    products: v.array(
+      v.object({
+        title: v.string(),
+        slug: v.string(),
+        oemNumber: v.string(),
+        shelfCode: v.optional(v.string()),
+        categoryId: v.id("categories"),
+        brand: v.string(),
+        model: v.optional(v.string()),
+        condition: v.string(),
+        inStock: v.boolean(),
+        description: v.string(),
+        images: v.array(v.string()),
+        metaTitle: v.optional(v.string()),
+        metaDescription: v.optional(v.string()),
+        metaKeywords: v.optional(v.string()),
+        tags: v.optional(v.array(v.string())),
+        needsReview: v.optional(v.boolean()),
+        reviewReason: v.optional(v.string()),
+        oemSource: v.optional(v.union(
+          v.literal("image"),
+          v.literal("web"),
+          v.literal("manual"),
+          v.literal("unresolved")
+        )),
+        visibleOemNumber: v.optional(v.string()),
+        reviewCodes: v.optional(v.array(v.object({
+          code: v.string(),
+          kind: v.union(v.literal("oem_candidate"), v.literal("secondary_code")),
+          source: v.optional(v.union(
+            v.literal("image"),
+            v.literal("web"),
+            v.literal("manual"),
+            v.literal("unresolved")
+          )),
+          confidence: v.optional(v.number()),
+          evidence: v.optional(v.string()),
+        }))),
+      })
+    ),
+  },
+  handler: async (ctx, args) => {
+    const now = Date.now();
+    let inserted = 0;
+    let updated = 0;
+
+    for (const product of args.products) {
+      const existing = product.shelfCode
+        ? await ctx.db
+          .query("products")
+          .withIndex("by_shelfCode", (q) => q.eq("shelfCode", product.shelfCode))
+          .first()
+        : null;
+
+      if (existing) {
+        await ctx.db.patch(existing._id, { ...product, updatedAt: now });
+        updated++;
+      } else {
+        await ctx.db.insert("products", { ...product, createdAt: now, updatedAt: now });
+        inserted++;
+      }
+    }
+
+    return { inserted, updated };
   },
 });

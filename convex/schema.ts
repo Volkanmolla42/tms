@@ -61,6 +61,32 @@ export default defineSchema({
     // Kalite & İnceleme Kontrol Alanları
     needsReview: v.optional(v.boolean()), // Etiket silik/okunamadı veya şüpheli mi? (true/false)
     reviewReason: v.optional(v.string()), // İnceleme sebebi (Örn: "Etiket silik / parlamış", "OEM doğrulanamadı")
+    // "web" kesin doğrulama değildir; aday kod admin incelemesine düşer.
+    oemSource: v.optional(
+      v.union(
+        v.literal("image"),
+        v.literal("web"),
+        v.literal("manual"),
+        v.literal("unresolved")
+      )
+    ),
+    visibleOemNumber: v.optional(v.string()), // Görselde net veya kısmi görülen kod
+    reviewCodes: v.optional(
+      v.array(
+        v.object({
+          code: v.string(),
+          kind: v.union(v.literal("oem_candidate"), v.literal("secondary_code")),
+          source: v.optional(v.union(
+            v.literal("image"),
+            v.literal("web"),
+            v.literal("manual"),
+            v.literal("unresolved")
+          )),
+          confidence: v.optional(v.number()),
+          evidence: v.optional(v.string()),
+        })
+      )
+    ), // İncelemede kullanılacak muhtemel OEM ve üretici kodları
 
     createdAt: v.number(),
     updatedAt: v.number(),

@@ -1,7 +1,17 @@
 import { v } from "convex/values";
+import { generateText, gateway, stepCountIs } from "ai";
 import { action } from "./_generated/server";
 import { api } from "./_generated/api";
 import { Id } from "./_generated/dataModel";
+
+const DEFAULT_GATEWAY_MODEL = process.env.TMS_AI_MODEL || "zai/glm-5.3-flash";
+const DEFAULT_GATEWAY_PROVIDER = process.env.TMS_AI_PROVIDER || "zai";
+const ZAI_LOW_REASONING_OPTIONS = {
+  zai: {
+    thinking: { type: "enabled" },
+    reasoningEffort: "low",
+  },
+};
 
 export interface GeneratedProductResult {
   success: boolean;
@@ -27,7 +37,6 @@ function buildCatalogDescription({
   manufacturer,
   oemNumber,
   categoryName,
-  shelfCode,
   condition,
   model,
 }: {
@@ -35,7 +44,6 @@ function buildCatalogDescription({
   manufacturer: string;
   oemNumber: string;
   categoryName: string;
-  shelfCode?: string;
   condition: string;
   model: string;
 }) {
@@ -43,7 +51,6 @@ function buildCatalogDescription({
   const producer = manufacturer.trim() || "Orijinal Ekipman Üreticisi";
   const partType = categoryName.trim() || "Oto Elektronik Parçası";
   const partNumber = oemNumber.trim();
-  const stockCode = shelfCode?.trim().toUpperCase() || "Belirtilmemiş";
   const productCondition = condition.trim() || "Orijinal Çıkma";
   const compatibility = model.trim()
     ? `${vehicleBrand} ${model.trim()}`
@@ -61,7 +68,6 @@ OEM Referansı: ${partNumber}
 Alternatif Referans: ${producer} / Belirtilmemiş
 Parça Tipi: ${partType} Kontrol Modülü
 Sistem: ${partType} ve Araç Elektronik Yönetimi
-Raf / Stok Kodu: ${stockCode}
 Durum: ${productCondition}
 
 Referans Kodları
@@ -149,75 +155,93 @@ function getAutomotivePartContextHints(oem: string): string {
   return hints.length > 0 ? "\nOTOMOTİV ÜRETİCİ PARÇA KODU TESPİT DOĞRULAMASI:\n" + hints.join("\n") : "";
 }
 
-async function searchWebForPartListings(oemNumber: string, hint?: string): Promise<string[]> {
-  try {
-    const rawOem = oemNumber.trim();
-    // Do not append restrictive words like 'oto parca' to avoid filtering out global OEM databases
-    const searchTerms = hint?.trim() ? `"${rawOem}" ${hint.trim()}` : `"${rawOem}"`;
-    const query = encodeURIComponent(searchTerms);
-    const res = await fetch(`https://html.duckduckgo.com/html/?q=${query}`, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "en-US,en;q=0.9,tr;q=0.8",
-      },
-    });
-    if (!res.ok) return [];
-    const html = await res.text();
-    const snippets: string[] = [];
-    const regex = /<a class="result__snippet"[^>]*>([\s\S]*?)<\/a>/g;
-    let match;
-    while ((match = regex.exec(html)) !== null && snippets.length < 8) {
-      const cleanSnippet = match[1]
-        .replace(/<[^>]+>/g, "")
-        .replace(/&amp;/g, "&")
-        .replace(/&#x27;/g, "'")
-        .replace(/&quot;/g, '"')
-        .trim();
-      if (cleanSnippet && cleanSnippet.length > 15) {
-        snippets.push(cleanSnippet);
+type GeneratedProductPayload = {
+  title?: unknown;
+  brand?: unknown;
+  manufacturer?: unknown;
+  model?: unknown;
+  categorySlug?: unknown;
+  condition?: unknown;
+  description?: unknown;
+  metaTitle?: unknown;
+  metaDescription?: unknown;
+  metaKeywords?: unknown;
+  tags?: unknown;
+  slug?: unknown;
+};
+
+function parseJsonObject(value: string): GeneratedProductPayload | null {
+  const cleaned = value.replace(/```json/gi, "").replace(/```/g, "").trim();
+  for (let start = 0; start < cleaned.length; start += 1) {
+    if (cleaned[start] !== "{") continue;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let index = start; index < cleaned.length; index += 1) {
+      const character = cleaned[index];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (character === "\\") escaped = true;
+        else if (character === '"') inString = false;
+        continue;
+      }
+      if (character === '"') {
+        inString = true;
+      } else if (character === "{") {
+        depth += 1;
+      } else if (character === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          try {
+            const parsed = JSON.parse(cleaned.slice(start, index + 1));
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              return parsed as GeneratedProductPayload;
+            }
+          } catch {
+            // Try the next balanced object when the model included an invalid example first.
+          }
+          break;
+        }
       }
     }
-    return snippets;
-  } catch {
-    return [];
   }
+  return null;
 }
 
 export const generateProductDetails = action({
   args: {
     oemNumber: v.string(),
-    shelfCode: v.optional(v.string()),
     additionalHint: v.optional(v.string()),
-    provider: v.optional(v.union(v.literal("gpt"), v.literal("gemini"))),
   },
+  returns: v.object({
+    success: v.boolean(),
+    oemNumber: v.string(),
+    title: v.string(),
+    brand: v.string(),
+    manufacturer: v.string(),
+    model: v.string(),
+    categoryId: v.optional(v.id("categories")),
+    categoryName: v.string(),
+    categorySlug: v.string(),
+    condition: v.string(),
+    description: v.string(),
+    metaTitle: v.string(),
+    metaDescription: v.string(),
+    metaKeywords: v.string(),
+    tags: v.array(v.string()),
+    slug: v.string(),
+  }),
   handler: async (ctx, args): Promise<GeneratedProductResult> => {
-    const selectedProvider = args.provider || "gpt";
-    const openRouterApiKey = process.env.OPENROUTER_API_KEY;
-    const openAiApiKey = process.env.OPENAI_API_KEY;
-    const geminiApiKey = process.env.GEMINI_API_KEY;
-
-    if (selectedProvider === "gemini" && !geminiApiKey) {
+    if (!process.env.AI_GATEWAY_API_KEY && !process.env.VERCEL_OIDC_TOKEN) {
       throw new Error(
-        "Google Gemini API anahtarı bulunamadı. Lütfen .env.local dosyanıza GEMINI_API_KEY tanımlayınız."
+        "AI Gateway kimlik bilgisi bulunamadı. Convex geliştirme ortamına AI_GATEWAY_API_KEY veya VERCEL_OIDC_TOKEN tanımlayınız."
       );
     }
 
-    if (selectedProvider === "gpt" && !openRouterApiKey && !openAiApiKey) {
-      throw new Error(
-        "OpenRouter / OpenAI API anahtarı bulunamadı. Lütfen OPENROUTER_API_KEY veya OPENAI_API_KEY tanımlayınız."
-      );
-    }
-
-    // 1. Fetch Categories and Live Web Search Results in parallel
-    const [categories, liveWebFindings]: [any[], string[]] = await Promise.all([
-      ctx.runQuery(api.categories.list, { onlyActive: false }),
-      searchWebForPartListings(args.oemNumber, args.additionalHint),
-    ]);
+    const categories = await ctx.runQuery(api.categories.list, { onlyActive: false });
 
     const categoriesContext = (categories || [])
-      .map((c: any) => `- "${c.name}" (slug: "${c.slug}")`)
+      .map((c) => `- "${c.name}" (slug: "${c.slug}")`)
       .join("\n");
 
     const partTaxonomyHints = getAutomotivePartContextHints(args.oemNumber);
@@ -225,14 +249,14 @@ export const generateProductDetails = action({
     const systemPrompt = `Sen otomotiv elektronik ve elektromekanik parçaları (Motor Beyinleri, Gövde/Konfor Modülleri, Fren/ABS, Hava Yastığı/Airbag, Şanzıman Beyinleri, Cam Krikosu Motorları, Silecek Motorları, Sigorta Kutuları / BSM / BSI / SAM) konusunda uzman bir baş teknik ürün yöneticisisin.
 
 GÖREVİN:
-Verilen OEM / Parça Numarasını ve sağlanan CANLI İNTERNET ARAMA BULGULARINI inceleyerek parçanın türünü (Örn: Cam Motoru, Kapı Modülü, Motor Beyni, Gövde Beyni, ABS, Airbag, Şanzıman vb.), araç markasını, model/motor uyumluluğunu ve teknik özelliklerini %100 kusursuz doğrulukta tespit edip eksiksiz JSON üretmektir.
+Verilen OEM / Parça Numarasını, Exa web arama aracından gelen canlı sonuçları ve kullanıcı ipucunu inceleyerek parçanın türünü (Örn: Cam Motoru, Kapı Modülü, Motor Beyni, Gövde Beyni, ABS, Airbag, Şanzıman vb.), araç markasını, model/motor uyumluluğunu ve teknik özelliklerini mümkün olan en yüksek doğrulukla tespit edip eksiksiz JSON üretmektir.
 
 MEVCUT SİTE KATEGORİ LİSTESİ:
 ${categoriesContext}
 ${partTaxonomyHints}
 
 ÖNCELİKLİ DOĞRULAMA KURALI:
-1. CANLI İNTERNET PARÇA ARAMA BULGULARI ve KULLANICI EK AÇIKLAMASI birincil ve kesin gerçektir.
+1. Exa canlı parça arama sonuçları ve KULLANICI EK AÇIKLAMASI birincil doğrulama kaynağıdır. Kaynaklar çelişiyorsa kesinlik iddiasında bulunma ve needsReview mantığıyla temkinli içerik üret.
 2. Parça bir "Cam Motoru" (Window Motor / Lève-vitre), "Silecek Motoru" (Wiper Motor), "Fan Motoru" veya "Röle" ise KESİNLİKLE Motor Beyni (ECU) veya Sigorta Kutusu (BSM) olarak uydurma. Gerçek parça türü neyse başlık, uyumlu araçlar ve tüm açıklamayı o parça türüne göre oluştur.
 3. PSA (96xxxxxx80) numaraları sadece ECU/BSM değildir; cam motoru, kilit motoru, sensör vb. olabilir. Arama sonucundaki donanım türüne kesinlikle sadık kal.
 
@@ -297,163 +321,49 @@ ZORUNLU ÇIKTI KURALLARI:
   "slug": string
 }`;
 
-    const liveWebContext =
-      liveWebFindings.length > 0
-        ? `\nCANLI İNTERNET PARÇA ARAMA BULGULARI:\n${liveWebFindings.map((f, i) => `${i + 1}. ${f}`).join("\n")}\n(ZORUNLU KURAL: Yukarıdaki canlı internet arama sonuçlarında geçen parça türü [ör. Cam Motoru, Kapı Modülü, Motor Beyni, Gövde Beyni, ABS, vb.] ve araç marka/modelini birincil gerçek kabul et.)\n`
-        : "";
-
     const userMessage = `Lütfen aşağıdaki OEM / Parça Numarasını otomotiv katalog standartlarına göre analiz ederek yukarıdaki zorunlu açıklama şablonuna birebir uygun şekilde ürün bilgilerini JSON olarak üret:
 OEM / Parça Numarası: ${args.oemNumber.trim()}
-Raf / Stok Kodu: ${args.shelfCode?.trim().toUpperCase() || "Belirtilmemiş"}
 ${args.additionalHint ? `KULLANICI EK AÇIKLAMASI / DOĞRULAMA İPUCU: "${args.additionalHint}" (Kullanıcı bu parçanın türü veya araç modeli hakkında bu bilgiyi vermiştir. Parçayı analiz ederken bu yönlendirmeyi öncelikle doğrula ve dikkate al.)` : ""}
-${liveWebContext}`;
+`;
 
-    let content = "";
-
-    // 1. Google Gemini Flash API Handler
-    if (selectedProvider === "gemini" && geminiApiKey) {
-      const geminiModels = ["gemini-3.7-flash", "gemini-3.6-flash", "gemini-1.5-flash"];
-      for (const model of geminiModels) {
-        try {
-          const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiApiKey}`;
-          const response = await fetch(geminiUrl, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              system_instruction: {
-                parts: [{ text: systemPrompt }],
-              },
-              contents: [
-                {
-                  parts: [{ text: userMessage }],
-                },
-              ],
-              generationConfig: {
-                temperature: 0.15,
-                maxOutputTokens: 6000,
-                responseMimeType: "application/json",
-              },
-            }),
-          });
-
-          if (response.ok) {
-            const data = await response.json();
-            content = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-            if (content) break;
-          } else {
-            const errText = await response.text();
-            console.error(`Google Gemini (${model}) Hatası:`, response.status, errText);
-          }
-        } catch (e: any) {
-          console.error(`Google Gemini (${model}) Fetch Hatası:`, e?.message);
-        }
-      }
-    }
-
-    // 2. OpenRouter with GPT-5.6 Luna + Web Search Tool
-    if (selectedProvider === "gpt" && openRouterApiKey) {
-      try {
-        const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${openRouterApiKey}`,
-            "HTTP-Referer": "https://tmsithalat.com",
-            "X-Title": "TMS Ithalat AI Product Generator",
+    const generated = await generateText({
+      model: gateway(DEFAULT_GATEWAY_MODEL),
+      system: systemPrompt,
+      prompt: `${userMessage}\n\nOEM kodunu doğrulamak için önce AI Gateway Exa web arama aracını kullan. Üretici ve güvenilir parça kataloglarını önceliklendir; arama kaynakları yetersizse bunu ürün alanlarında kesin gerçek gibi sunma.`,
+      tools: {
+        webSearch: gateway.tools.exaSearch({
+          type: "fast",
+          numResults: 8,
+          contents: {
+            text: { maxCharacters: 6000, verbosity: "compact" },
+            highlights: { maxCharacters: 1200 },
           },
-          body: JSON.stringify({
-            model: "openai/gpt-5.6-luna",
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: userMessage },
-            ],
-            temperature: 0.1,
-            max_tokens: 5500,
-            response_format: { type: "json_object" },
-            tools: [
-              {
-                type: "openrouter:web_search",
-              },
-            ],
-          }),
-        });
+        }),
+      },
+      toolChoice: { type: "tool", toolName: "webSearch" },
+      stopWhen: stepCountIs(2),
+      temperature: 0,
+      maxOutputTokens: 5500,
+      providerOptions: {
+        ...(DEFAULT_GATEWAY_PROVIDER === "zai" ? ZAI_LOW_REASONING_OPTIONS : {}),
+        gateway: {
+          order: [DEFAULT_GATEWAY_PROVIDER],
+          tags: ["tms", "admin-product-generator", "exa"],
+        },
+      },
+    });
 
-        if (response.ok) {
-          const data = await response.json();
-          content = data.choices?.[0]?.message?.content || "";
-        } else {
-          const errText = await response.text();
-          console.error("OpenRouter API Hatası:", response.status, errText);
-        }
-      } catch (e: any) {
-        console.error("OpenRouter Fetch Hatası:", e?.message);
-      }
-    }
-
-    // 3. Direct OpenAI API fallback (if OPENAI_API_KEY exists and no content yet)
-    if (!content && selectedProvider === "gpt" && openAiApiKey) {
-      try {
-        const response = await fetch("https://api.openai.com/v1/chat/completions", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${openAiApiKey}`,
-          },
-          body: JSON.stringify({
-            model: "gpt-5.6-luna",
-            messages: [
-              { role: "system", content: systemPrompt },
-              { role: "user", content: userMessage },
-            ],
-            temperature: 0.2,
-            max_tokens: 3500,
-            response_format: { type: "json_object" },
-          }),
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          content = data.choices?.[0]?.message?.content || "";
-        } else {
-          const errText = await response.text();
-          console.error("OpenAI Direct API Hatası:", response.status, errText);
-        }
-      } catch (e: any) {
-        console.error("OpenAI Direct Fetch Hatası:", e?.message);
-      }
-    }
-
-    if (!content) {
-      if (selectedProvider === "gemini") {
-        throw new Error(
-          "Google Gemini modelinden geçerli bir yanıt alınamadı. Lütfen GEMINI_API_KEY kotanızı kontrol ediniz."
-        );
-      } else {
-        throw new Error(
-          "OpenRouter / GPT Luna modelinden yanıt alınamadı. Lütfen OPENROUTER_API_KEY bakiyenizi (https://openrouter.ai/credits) kontrol ediniz veya 'Gemini ile Üret' seçeneğini deneyiniz."
-        );
-      }
-    }
-
-    // 3. Parse JSON safely from AI output
-    let parsed: any;
-    try {
-      const firstBrace = content.indexOf("{");
-      const lastBrace = content.lastIndexOf("}");
-      if (firstBrace === -1 || lastBrace === -1 || lastBrace < firstBrace) {
-        throw new Error("JSON bloğu bulunamadı.");
-      }
-      const jsonString = content.substring(firstBrace, lastBrace + 1);
-      parsed = JSON.parse(jsonString);
-    } catch (e: any) {
-      throw new Error(`Yapay zeka yanıtı JSON olarak çözümlenemedi (${e?.message}): ${content.slice(0, 300)}...`);
+    const parsed = parseJsonObject(generated.text);
+    if (!parsed) {
+      throw new Error("AI Gateway yanıtından geçerli bir ürün JSON nesnesi çıkarılamadı.");
     }
 
     // 4. Match Category ID
-    let matchedCat = (categories || []).find((c: any) => c.slug === parsed.categorySlug);
-    if (!matchedCat && parsed.categorySlug) {
-      matchedCat = (categories || []).find((c: any) =>
-        c.name.toLowerCase().includes(parsed.categorySlug.toLowerCase())
+    const categorySlug = typeof parsed.categorySlug === "string" ? parsed.categorySlug : "";
+    let matchedCat = (categories || []).find((c) => c.slug === categorySlug);
+    if (!matchedCat && categorySlug) {
+      matchedCat = (categories || []).find((c) =>
+        c.name.toLowerCase().includes(categorySlug.toLowerCase())
       );
     }
     if (!matchedCat && categories && categories.length > 0) {
@@ -469,18 +379,37 @@ ${liveWebContext}`;
     const resolvedModel = typeof parsed.model === "string" && parsed.model.trim() !== "Genel Uyumlu"
       ? parsed.model.trim()
       : "";
+    const resolvedCondition = typeof parsed.condition === "string" && parsed.condition.trim()
+      ? parsed.condition.trim()
+      : "Orijinal Çıkma";
+    const resolvedTitle = typeof parsed.title === "string" && parsed.title.trim()
+      ? parsed.title.trim()
+      : `${args.oemNumber} Otomotiv Parçası`;
+    const resolvedMetaTitle = typeof parsed.metaTitle === "string" && parsed.metaTitle.trim()
+      ? parsed.metaTitle.trim()
+      : `${args.oemNumber} Orijinal Çıkma Parça | TMS İthalat`;
+    const resolvedMetaDescription = typeof parsed.metaDescription === "string" ? parsed.metaDescription : "";
+    const resolvedMetaKeywords = typeof parsed.metaKeywords === "string" ? parsed.metaKeywords : "";
+    const resolvedSlug = typeof parsed.slug === "string" && parsed.slug.trim()
+      ? parsed.slug.trim()
+      : `${args.oemNumber.toLowerCase()}-parca`
+        .replace(/[^a-z0-9]/g, "-")
+        .replace(/-+/g, "-");
+    const resolvedTags = Array.isArray(parsed.tags) && parsed.tags.every((tag): tag is string => typeof tag === "string")
+      ? parsed.tags
+      : [args.oemNumber, "Çıkma Parça"];
 
     return {
       success: true,
       oemNumber: args.oemNumber.trim(),
-      title: parsed.title || `${args.oemNumber} Otomotiv Parçası`,
+      title: resolvedTitle,
       brand: resolvedBrand,
       manufacturer: resolvedManufacturer,
       model: resolvedModel,
       categoryId: matchedCat?._id,
       categoryName: matchedCat?.name || "Oto Elektronik",
       categorySlug: matchedCat?.slug || "oto-elektronik",
-      condition: parsed.condition || "Orijinal Çıkma",
+      condition: resolvedCondition,
       description:
         parsed.description && typeof parsed.description === "string" && parsed.description.trim().length > 50
           ? parsed.description.trim()
@@ -489,19 +418,14 @@ ${liveWebContext}`;
             manufacturer: resolvedManufacturer,
             oemNumber: args.oemNumber,
             categoryName: matchedCat?.name || "Oto Elektronik",
-            shelfCode: args.shelfCode,
-            condition: parsed.condition || "Orijinal Çıkma",
+            condition: resolvedCondition,
             model: resolvedModel,
           }),
-      metaTitle: parsed.metaTitle || `${args.oemNumber} Orijinal Çıkma Parça | TMS İthalat`,
-      metaDescription: parsed.metaDescription || "",
-      metaKeywords: parsed.metaKeywords || "",
-      tags: Array.isArray(parsed.tags) ? parsed.tags : [args.oemNumber, "Çıkma Parça"],
-      slug:
-        parsed.slug ||
-        `${args.oemNumber.toLowerCase()}-parca`
-          .replace(/[^a-z0-9]/g, "-")
-          .replace(/-+/g, "-"),
+      metaTitle: resolvedMetaTitle,
+      metaDescription: resolvedMetaDescription,
+      metaKeywords: resolvedMetaKeywords,
+      tags: resolvedTags,
+      slug: resolvedSlug,
     };
   },
 });

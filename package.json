@@ -10,7 +10,10 @@
     "start": "next start",
     "lint": "eslint",
     "import:prepare": "node scripts/prepare_data_zip_pilot.js",
-    "import:openrouter-pilot": "node scripts/run_openrouter_label_pilot.js"
+    "import:images:webp": "node scripts/prepare_data_zip_webp.js",
+    "import:local": "node scripts/run_local_product_import.js",
+    "upload:local": "node scripts/run_local_product_import.js",
+    "import:test-zip": "node scripts/create_local_test_zip.js"
   },
   "dependencies": {
     "@convex-dev/auth": "^0.0.95",
@@ -24,6 +27,7 @@
     "@radix-ui/react-tabs": "^1.1.21",
     "@radix-ui/react-tooltip": "^1.2.16",
     "adm-zip": "^0.6.0",
+    "ai": "^6.0.270",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "convex": "^1.44.0",

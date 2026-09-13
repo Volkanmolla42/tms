@@ -30,6 +30,28 @@ async function resolveProductImages(ctx: any, p: Doc<"products">) {
   };
 }
 
+async function resolvePublicProductImages(ctx: any, p: Doc<"products">) {
+  const resolvedProduct = await resolveProductImages(ctx, p);
+  const publicProduct = { ...resolvedProduct };
+
+  // Raf ve inceleme alanları depo/admin metadatasıdır; public API'den çıkarılır.
+  delete publicProduct.shelfCode;
+  delete publicProduct.needsReview;
+  delete publicProduct.reviewReason;
+  delete publicProduct.oemSource;
+  delete publicProduct.visibleOemNumber;
+  delete publicProduct.reviewCodes;
+
+  if (publicProduct.tags && p.shelfCode) {
+    const shelfToken = p.shelfCode.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    publicProduct.tags = publicProduct.tags.filter(
+      (tag) => tag.replace(/[^a-z0-9]/gi, "").toLowerCase() !== shelfToken
+    );
+  }
+
+  return publicProduct;
+}
+
 export const listPaginated = query({
   args: {
     paginationOpts: paginationOptsValidator,
@@ -82,7 +104,7 @@ export const listPaginated = query({
     }
 
     const resolvedPage = await Promise.all(
-      paginated.page.map((p) => resolveProductImages(ctx, p))
+      paginated.page.map((p) => resolvePublicProductImages(ctx, p))
     );
 
     return {
@@ -171,7 +193,8 @@ export const getProductsPage = query({
         const oemMatch = p.oemNumber.toLowerCase().includes(term);
         const shelfMatch = (p.shelfCode || "").toLowerCase().includes(term);
         const tagMatch = (p.tags || []).some((t) => t.toLowerCase().includes(term));
-        return titleMatch || oemMatch || shelfMatch || tagMatch;
+        const reviewCodeMatch = (p.reviewCodes || []).some((candidate) => candidate.code.toLowerCase().includes(term));
+        return titleMatch || oemMatch || shelfMatch || tagMatch || reviewCodeMatch;
       });
     }
 
@@ -285,15 +308,12 @@ export const list = query({
 
       filtered = filtered.filter((p) => {
         const oemClean = p.oemNumber.toLowerCase().replace(/[^a-z0-9]/g, "");
-        const shelfClean = (p.shelfCode || "").toLowerCase().replace(/[^a-z0-9]/g, "");
         const hasTagMatch = p.tags?.some((t) => t.toLowerCase().includes(term));
 
         return (
           p.title.toLowerCase().includes(term) ||
           p.oemNumber.toLowerCase().includes(term) ||
-          (p.shelfCode && p.shelfCode.toLowerCase().includes(term)) ||
           (cleanTerm.length >= 2 && oemClean.includes(cleanTerm)) ||
-          (cleanTerm.length >= 2 && shelfClean.includes(cleanTerm)) ||
           p.brand.toLowerCase().includes(term) ||
           (p.model && p.model.toLowerCase().includes(term)) ||
           p.description.toLowerCase().includes(term) ||
@@ -303,7 +323,7 @@ export const list = query({
       });
     }
 
-    return await Promise.all(filtered.map((p) => resolveProductImages(ctx, p)));
+    return await Promise.all(filtered.map((p) => resolvePublicProductImages(ctx, p)));
   },
 });
 
@@ -314,7 +334,7 @@ export const getFeatured = query({
       .query("products")
       .take(args.limit ?? 12);
 
-    return await Promise.all(items.map((p) => resolveProductImages(ctx, p)));
+    return await Promise.all(items.map((p) => resolvePublicProductImages(ctx, p)));
   },
 });
 
@@ -328,7 +348,7 @@ export const getBySlug = query({
 
     if (!product) return null;
 
-    return await resolveProductImages(ctx, product);
+    return await resolvePublicProductImages(ctx, product);
   },
 });
 
@@ -342,7 +362,7 @@ export const getByOem = query({
       return pOem.includes(cleanOem) || p.title.toLowerCase().includes(cleanOem);
     });
 
-    return await Promise.all(matched.map((p) => resolveProductImages(ctx, p)));
+    return await Promise.all(matched.map((p) => resolvePublicProductImages(ctx, p)));
   },
 });
 
@@ -360,15 +380,12 @@ export const search = query({
     const filtered = all
       .filter((p) => {
         const oemClean = p.oemNumber.toLowerCase().replace(/[^a-z0-9]/g, "");
-        const shelfClean = (p.shelfCode || "").toLowerCase().replace(/[^a-z0-9]/g, "");
         const hasTagMatch = p.tags?.some((t) => t.toLowerCase().includes(term));
 
         return (
           p.title.toLowerCase().includes(term) ||
           p.oemNumber.toLowerCase().includes(term) ||
-          (p.shelfCode && p.shelfCode.toLowerCase().includes(term)) ||
           (cleanTerm.length >= 2 && oemClean.includes(cleanTerm)) ||
-          (cleanTerm.length >= 2 && shelfClean.includes(cleanTerm)) ||
           p.brand.toLowerCase().includes(term) ||
           (p.model && p.model.toLowerCase().includes(term)) ||
           (p.metaKeywords && p.metaKeywords.toLowerCase().includes(term)) ||
@@ -377,7 +394,7 @@ export const search = query({
       })
       .slice(0, args.limit ?? 10);
 
-    return await Promise.all(filtered.map((p) => resolveProductImages(ctx, p)));
+    return await Promise.all(filtered.map((p) => resolvePublicProductImages(ctx, p)));
   },
 });
 
@@ -401,6 +418,25 @@ export const create = mutation({
     tags: v.optional(v.array(v.string())),
     needsReview: v.optional(v.boolean()),
     reviewReason: v.optional(v.string()),
+    oemSource: v.optional(v.union(
+      v.literal("image"),
+      v.literal("web"),
+      v.literal("manual"),
+      v.literal("unresolved")
+    )),
+    visibleOemNumber: v.optional(v.string()),
+    reviewCodes: v.optional(v.array(v.object({
+      code: v.string(),
+      kind: v.union(v.literal("oem_candidate"), v.literal("secondary_code")),
+      source: v.optional(v.union(
+        v.literal("image"),
+        v.literal("web"),
+        v.literal("manual"),
+        v.literal("unresolved")
+      )),
+      confidence: v.optional(v.number()),
+      evidence: v.optional(v.string()),
+    }))),
   },
   handler: async (ctx, args) => {
     const now = Date.now();
@@ -434,6 +470,25 @@ export const update = mutation({
     tags: v.optional(v.array(v.string())),
     needsReview: v.optional(v.boolean()),
     reviewReason: v.optional(v.string()),
+    oemSource: v.optional(v.union(
+      v.literal("image"),
+      v.literal("web"),
+      v.literal("manual"),
+      v.literal("unresolved")
+    )),
+    visibleOemNumber: v.optional(v.string()),
+    reviewCodes: v.optional(v.array(v.object({
+      code: v.string(),
+      kind: v.union(v.literal("oem_candidate"), v.literal("secondary_code")),
+      source: v.optional(v.union(
+        v.literal("image"),
+        v.literal("web"),
+        v.literal("manual"),
+        v.literal("unresolved")
+      )),
+      confidence: v.optional(v.number()),
+      evidence: v.optional(v.string()),
+    }))),
   },
   handler: async (ctx, args) => {
     const { id, ...fields } = args;
