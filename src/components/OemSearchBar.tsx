@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { useQuery } from "convex/react";
 import { api } from "../../convex/_generated/api";
 import Link from "next/link";
-import Image from "next/image";
 
 interface OemSearchBarProps {
   className?: string;
@@ -20,13 +19,23 @@ export default function OemSearchBar({
 }: OemSearchBarProps) {
   const router = useRouter();
   const [searchTerm, setSearchTerm] = useState("");
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState("");
   const [isOpen, setIsOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  const searchResults = useQuery(api.products.search, {
-    query: searchTerm,
-    limit: 6,
-  });
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchTerm(searchTerm.trim());
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  const searchResults = useQuery(
+    api.products.search,
+    debouncedSearchTerm.length >= 2
+      ? { query: debouncedSearchTerm, limit: 6 }
+      : "skip"
+  );
 
   const featuredProducts = useQuery(api.products.getFeatured, { limit: 7 });
   const popularOems = (featuredProducts || []).map((p) => p.oemNumber).filter(Boolean);

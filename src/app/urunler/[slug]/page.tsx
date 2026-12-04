@@ -53,11 +53,11 @@ export default function ProductDetailPage({ params }: PageProps) {
   const product = useQuery(api.products.getBySlug, { slug });
   const settings = useQuery(api.siteSettings.get);
 
-  // Fetch related products in the same category
+  // Fetch related products in the same category (bounded to 8 instead of default 200)
   const relatedProducts = useQuery(
     api.products.list,
-    product?.categorySlug
-      ? { categorySlug: product.categorySlug }
+    product?.categoryId
+      ? { categoryId: product.categoryId, limit: 8 }
       : "skip"
   );
 

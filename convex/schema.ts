@@ -93,11 +93,20 @@ export default defineSchema({
   })
     .index("by_slug", ["slug"])
     .index("by_oemNumber", ["oemNumber"])
+    .index("by_title", ["title"])
     .index("by_shelfCode", ["shelfCode"])
     .index("by_categoryId", ["categoryId"])
     .index("by_brand", ["brand"])
     .index("by_inStock", ["inStock"])
-    .index("by_needsReview", ["needsReview"]),
+    .index("by_needsReview", ["needsReview"])
+    .searchIndex("search_title", {
+      searchField: "title",
+      filterFields: ["categoryId", "brand", "condition", "inStock", "needsReview"],
+    })
+    .searchIndex("search_oem", {
+      searchField: "oemNumber",
+      filterFields: ["categoryId", "brand", "condition", "inStock", "needsReview"],
+    }),
 
   // 4. Site Genel İletişim Ayarları
   siteSettings: defineTable({

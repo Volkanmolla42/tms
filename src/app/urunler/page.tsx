@@ -43,6 +43,7 @@ function ProductCatalogContent() {
   const [activeSearch, setActiveSearch] = useState<string>(queryParam);
   const [sortBy, setSortBy] = useState<string>("date-desc");
   const [currentPage, setCurrentPage] = useState<number>(1);
+  const [cursorStack, setCursorStack] = useState<(string | null)[]>([null]);
   const [pageSize, setPageSize] = useState<number>(24);
 
   // Sync state if URL query params change
@@ -55,18 +56,22 @@ function ProductCatalogContent() {
     }
   }, [categoryParam, brandParam, queryParam]);
 
-  // Reset page when filters change
+  // Reset page & cursor stack when filters change
   useEffect(() => {
     setCurrentPage(1);
+    setCursorStack([null]);
   }, [selectedCategory, selectedBrand, selectedCondition, selectedStock, activeSearch, sortBy, pageSize]);
 
   // Fetch categories from Convex
   const categories = useQuery(api.categories.list, {});
 
-  // Fetch paginated products from Convex
+  const currentCursor = activeSearch ? undefined : (cursorStack[currentPage - 1] ?? null);
+
+  // Fetch paginated products from Convex (cursor-based when browsing, search-indexed when searching)
   const pageData = useQuery(api.products.getProductsPage, {
     page: currentPage,
     pageSize: pageSize,
+    cursor: currentCursor,
     categorySlug: selectedCategory && selectedCategory !== "" ? selectedCategory : undefined,
     brand: selectedBrand && selectedBrand !== "Tümü" && selectedBrand !== "" ? selectedBrand : undefined,
     condition: selectedCondition && selectedCondition !== "Tümü" ? selectedCondition : undefined,
@@ -80,8 +85,10 @@ function ProductCatalogContent() {
   const whatsappNumber = settings?.whatsappNumber || "";
 
   const products = pageData?.items;
-  const totalItems = pageData?.totalItems ?? 0;
-  const totalPages = pageData?.totalPages ?? 1;
+  const totalItems = pageData?.totalItems ?? null;
+  const totalPages = pageData?.totalPages ?? null;
+  const hasMore = pageData?.hasMore ?? false;
+  const continueCursor = pageData?.continueCursor ?? null;
 
   // Searchable Brand Options
   const brandOptions: ComboboxOption[] = useMemo(() => {
@@ -138,10 +145,40 @@ function ProductCatalogContent() {
     setActiveSearch("");
     setSortBy("date-desc");
     setCurrentPage(1);
+    setCursorStack([null]);
   };
 
   const handlePageChange = (newPage: number) => {
-    if (newPage >= 1 && newPage <= totalPages) {
+    if (newPage < 1) return;
+
+    // Cursor-based browsing mode
+    if (!activeSearch) {
+      if (newPage === 1) {
+        setCurrentPage(1);
+        window.scrollTo({ top: 200, behavior: "smooth" });
+        return;
+      }
+      if (newPage === currentPage + 1) {
+        if (!hasMore || !continueCursor) return;
+        setCursorStack((prev) => {
+          const next = [...prev];
+          next[newPage - 1] = continueCursor;
+          return next;
+        });
+        setCurrentPage(newPage);
+        window.scrollTo({ top: 200, behavior: "smooth" });
+        return;
+      }
+      if (newPage < currentPage && cursorStack[newPage - 1] !== undefined) {
+        setCurrentPage(newPage);
+        window.scrollTo({ top: 200, behavior: "smooth" });
+        return;
+      }
+      return;
+    }
+
+    // Search mode (exact totalPages known)
+    if (totalPages && newPage <= totalPages) {
       setCurrentPage(newPage);
       window.scrollTo({ top: 200, behavior: "smooth" });
     }
@@ -155,8 +192,9 @@ function ProductCatalogContent() {
     activeSearch
   );
 
-  // Helper for generating numeric page numbers with ellipses
+  // Helper for generating numeric page numbers with ellipses (only used when totalPages is known)
   const pageNumbers = useMemo(() => {
+    if (!totalPages) return [];
     const pages: (number | string)[] = [];
     const maxVisible = 5;
 
@@ -210,9 +248,11 @@ function ProductCatalogContent() {
               <h1 className="text-2xl sm:text-3xl font-black text-slate-900 uppercase tracking-tight">
                 {activeCategoryTitle}
               </h1>
-              <Badge variant="secondary" className="font-mono text-xs">
-                {totalItems.toLocaleString("tr-TR")} Ürün
-              </Badge>
+              {totalItems !== null && (
+                <Badge variant="secondary" className="font-mono text-xs">
+                  {totalItems.toLocaleString("tr-TR")} Ürün
+                </Badge>
+              )}
             </div>
             <p className="text-xs sm:text-sm text-slate-500 max-w-2xl leading-relaxed">
               Orijinal çıkma ve sıfır oto elektronik modülleri. Test edilmiş, garantili ve stoktan aynı gün hızlı kargo imkanı.
@@ -510,13 +550,16 @@ function ProductCatalogContent() {
             </div>
 
             {/* 2. TOP PAGINATION BAR (Immediately visible above products) */}
-            {totalPages > 1 && (
+            {(currentPage > 1 || hasMore) && (
               <div className="bg-gradient-to-r from-blue-50/70 via-white to-blue-50/70 border border-blue-100/80 rounded-2xl p-3 px-4 flex items-center justify-between shadow-2xs">
                 <div className="text-xs font-semibold text-slate-600">
-                  Sayfa <span className="font-extrabold text-blue-600">{currentPage}</span> / {totalPages}{" "}
-                  <span className="text-slate-400 font-normal hidden sm:inline">
-                    (Toplam {totalItems.toLocaleString("tr-TR")} Ürün)
-                  </span>
+                  Sayfa <span className="font-extrabold text-blue-600">{currentPage}</span>
+                  {totalPages ? ` / ${totalPages}` : ""}{" "}
+                  {totalItems !== null && (
+                    <span className="text-slate-400 font-normal hidden sm:inline">
+                      (Toplam {totalItems.toLocaleString("tr-TR")} Ürün)
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -534,7 +577,7 @@ function ProductCatalogContent() {
                     variant="outline"
                     size="sm"
                     onClick={() => handlePageChange(currentPage + 1)}
-                    disabled={currentPage === totalPages}
+                    disabled={!hasMore}
                     className="h-8 px-3 text-xs font-bold bg-white border-slate-300 hover:bg-blue-50 hover:text-blue-600 disabled:opacity-40"
                   >
                     Sonraki Sayfa
@@ -579,20 +622,31 @@ function ProductCatalogContent() {
               </div>
             )}
 
-            {/* 4. BOTTOM NUMERIC PAGINATION BAR */}
+            {/* 4. BOTTOM PAGINATION BAR */}
             {products && products.length > 0 && (
               <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-4 mt-6">
                 {/* Result count text */}
                 <div className="text-xs text-slate-500 font-medium text-center sm:text-left">
-                  Toplam <span className="font-bold text-slate-900">{totalItems.toLocaleString("tr-TR")}</span> üründen{" "}
-                  <span className="font-bold text-blue-600">
-                    {Math.min((currentPage - 1) * pageSize + 1, totalItems)}-{Math.min(currentPage * pageSize, totalItems)}
-                  </span>{" "}
-                  arası gösteriliyor (Sayfa {currentPage} / {totalPages})
+                  {totalItems !== null && totalPages !== null ? (
+                    <>
+                      Toplam <span className="font-bold text-slate-900">{totalItems.toLocaleString("tr-TR")}</span> üründen{" "}
+                      <span className="font-bold text-blue-600">
+                        {Math.min((currentPage - 1) * pageSize + 1, totalItems)}-{Math.min(currentPage * pageSize, totalItems)}
+                      </span>{" "}
+                      arası gösteriliyor (Sayfa {currentPage} / {totalPages})
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-bold text-blue-600">
+                        {(currentPage - 1) * pageSize + 1}-{(currentPage - 1) * pageSize + products.length}
+                      </span>{" "}
+                      arası gösteriliyor (Sayfa {currentPage})
+                    </>
+                  )}
                 </div>
 
-                {/* Numeric Pagination Buttons */}
-                {totalPages > 1 && (
+                {/* Pagination Buttons */}
+                {(currentPage > 1 || hasMore) && (
                   <div className="flex items-center gap-1.5 flex-wrap justify-center">
                     {/* First Page */}
                     <button
@@ -614,46 +668,54 @@ function ProductCatalogContent() {
                       <span className="hidden sm:inline">Önceki</span>
                     </button>
 
-                    {/* Page Numbers */}
-                    {pageNumbers.map((p, idx) => (
-                      typeof p === "number" ? (
-                        <button
-                          key={idx}
-                          onClick={() => handlePageChange(p)}
-                          className={`min-w-8 h-8 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                            currentPage === p
-                              ? "bg-blue-600 text-white shadow-xs font-black scale-105"
-                              : "border border-slate-200 text-slate-700 hover:bg-slate-100/70"
-                          }`}
-                        >
-                          {p}
-                        </button>
-                      ) : (
-                        <span key={idx} className="px-1 text-xs text-slate-400 font-bold">
-                          ...
-                        </span>
+                    {/* Numeric Page Numbers (only in search mode when totalPages is known) */}
+                    {totalPages !== null ? (
+                      pageNumbers.map((p, idx) =>
+                        typeof p === "number" ? (
+                          <button
+                            key={idx}
+                            onClick={() => handlePageChange(p)}
+                            className={`min-w-8 h-8 px-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                              currentPage === p
+                                ? "bg-blue-600 text-white shadow-xs font-black scale-105"
+                                : "border border-slate-200 text-slate-700 hover:bg-slate-100/70"
+                            }`}
+                          >
+                            {p}
+                          </button>
+                        ) : (
+                          <span key={idx} className="px-1 text-xs text-slate-400 font-bold">
+                            ...
+                          </span>
+                        )
                       )
-                    ))}
+                    ) : (
+                      <span className="min-w-8 h-8 px-2.5 rounded-lg text-xs font-black bg-blue-600 text-white shadow-xs flex items-center justify-center">
+                        {currentPage}
+                      </span>
+                    )}
 
                     {/* Next Page */}
                     <button
                       onClick={() => handlePageChange(currentPage + 1)}
-                      disabled={currentPage === totalPages}
+                      disabled={!hasMore}
                       className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors flex items-center gap-1"
                     >
                       <span className="hidden sm:inline">Sonraki</span>
                       <ChevronRight className="w-3.5 h-3.5" />
                     </button>
 
-                    {/* Last Page */}
-                    <button
-                      onClick={() => handlePageChange(totalPages)}
-                      disabled={currentPage === totalPages}
-                      className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
-                      title="Son Sayfa"
-                    >
-                      <ChevronsRight className="w-4 h-4" />
-                    </button>
+                    {/* Last Page (only when totalPages is known) */}
+                    {totalPages !== null && (
+                      <button
+                        onClick={() => handlePageChange(totalPages)}
+                        disabled={currentPage === totalPages}
+                        className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                        title="Son Sayfa"
+                      >
+                        <ChevronsRight className="w-4 h-4" />
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
