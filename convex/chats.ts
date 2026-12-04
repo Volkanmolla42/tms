@@ -143,15 +143,20 @@ export const listConversations = query({
     searchTerm: v.optional(v.string()),
   },
   handler: async (ctx, args) => {
-    let convs = await ctx.db
-      .query("conversations")
-      .collect();
-
-    // Sort by lastMessageAt descending
-    convs.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
-
+    let convs;
     if (args.status && args.status !== "all") {
-      convs = convs.filter((c) => c.status === args.status);
+      convs = await ctx.db
+        .query("conversations")
+        .withIndex("by_status", (q) => q.eq("status", args.status!))
+        .order("desc")
+        .take(100);
+      convs.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+    } else {
+      convs = await ctx.db
+        .query("conversations")
+        .withIndex("by_lastMessageAt")
+        .order("desc")
+        .take(100);
     }
 
     if (args.searchTerm && args.searchTerm.trim()) {

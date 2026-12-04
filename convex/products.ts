@@ -307,7 +307,16 @@ export const getProductsPage = query({
     let usedInStockIndex = false;
 
     let baseQuery;
-    if (targetCategoryId) {
+    if (targetCategoryId && targetBrand) {
+      usedCategoryIndex = true;
+      usedBrandIndex = true;
+      baseQuery = ctx.db
+        .query("products")
+        .withIndex("by_categoryId_and_brand", (idx) =>
+          idx.eq("categoryId", targetCategoryId!).eq("brand", targetBrand)
+        )
+        .order("desc");
+    } else if (targetCategoryId) {
       usedCategoryIndex = true;
       baseQuery = ctx.db
         .query("products")
@@ -386,7 +395,7 @@ export const getProductsPage = query({
       const paginated = await filteredQuery.paginate({
         numItems: pageSize,
         cursor: args.cursor,
-        maximumRowsRead: Math.max(pageSize * 8, 200),
+        maximumRowsRead: Math.max(pageSize * 20, 1500),
       });
 
       const resolvedItems = await resolveProductsBatch(ctx, paginated.page, isPublic);
@@ -449,13 +458,15 @@ export const list = query({
     limit: v.optional(v.number()),
   },
   handler: async (ctx, args) => {
+    const safeLimit = Math.min(Math.max(1, args.limit ?? 24), 100);
     let items: Doc<"products">[] = [];
 
     if (args.categoryId) {
       items = await ctx.db
         .query("products")
         .withIndex("by_categoryId", (q) => q.eq("categoryId", args.categoryId!))
-        .take(args.limit ?? 200);
+        .order("desc")
+        .take(safeLimit);
     } else if (args.categorySlug) {
       const category = await ctx.db
         .query("categories")
@@ -466,7 +477,8 @@ export const list = query({
         items = await ctx.db
           .query("products")
           .withIndex("by_categoryId", (q) => q.eq("categoryId", category._id))
-          .take(args.limit ?? 200);
+          .order("desc")
+          .take(safeLimit);
       } else {
         items = [];
       }
@@ -474,9 +486,10 @@ export const list = query({
       items = await ctx.db
         .query("products")
         .withIndex("by_brand", (q) => q.eq("brand", args.brand!))
-        .take(args.limit ?? 200);
+        .order("desc")
+        .take(safeLimit);
     } else {
-      items = await ctx.db.query("products").take(args.limit ?? 300);
+      items = await ctx.db.query("products").order("desc").take(safeLimit);
     }
 
     let filtered = items;

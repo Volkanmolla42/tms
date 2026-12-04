@@ -96,6 +96,7 @@ export default defineSchema({
     .index("by_title", ["title"])
     .index("by_shelfCode", ["shelfCode"])
     .index("by_categoryId", ["categoryId"])
+    .index("by_categoryId_and_brand", ["categoryId", "brand"])
     .index("by_brand", ["brand"])
     .index("by_inStock", ["inStock"])
     .index("by_needsReview", ["needsReview"])
