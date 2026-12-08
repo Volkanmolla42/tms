@@ -1,21 +1,17 @@
 "use client";
 
-import { useState, useRef, useMemo, useEffect } from "react";
+import { useState, useMemo, useEffect } from "react";
 import Link from "next/link";
 import {
-  Package,
   Plus,
   Search,
   Edit2,
   Trash2,
   Cpu,
-  ImageIcon,
-  Upload,
   X,
   Check,
   Loader2,
   Eye,
-  SlidersHorizontal,
   ChevronLeft,
   ChevronRight,
   ChevronsLeft,
@@ -23,32 +19,17 @@ import {
   AlertTriangle,
   CheckCircle2,
   Globe,
-  Sparkles,
   Star,
 } from "lucide-react";
 import { useQuery, useMutation, useAction } from "convex/react";
 import { api } from "../../../../convex/_generated/api";
-import { Doc, Id } from "../../../../convex/_generated/dataModel";
+import { Doc } from "../../../../convex/_generated/dataModel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog";
-import { slugify } from "../admin-utils";
+import { ProductFormModal, type ProductFormPrefill } from "./ProductFormModal";
+import type { OemAssistantData } from "@/lib/ai/oem-assistant";
 
 type LightboxProduct = Doc<"products">;
-type OemSource = "image" | "web" | "manual" | "unresolved";
-type ReviewCode = {
-  code: string;
-  kind: "oem_candidate" | "secondary_code";
-  source?: OemSource;
-  confidence?: number;
-};
 
 const buildGoogleAiSearchUrl = (code: string) =>
   `https://www.google.com/search?q=${encodeURIComponent(`"${code}" kodu nedir? hangi ürüne aittir? görsellerini göster`)}&udm=50`;
@@ -77,25 +58,10 @@ export default function AdminProductsPage() {
     setCursorStack([null]);
   }, [debouncedSearch, selectedBrandFilter, selectedCategoryFilter, reviewFilter, pageSize]);
 
-  // Product Modals & Form State
+  // Product Modals State
   const [addProductModalOpen, setAddProductModalOpen] = useState(false);
-  const [editingProduct, setEditingProduct] = useState<any>(null);
-  const [title, setTitle] = useState("");
-  const [slug, setSlug] = useState("");
-  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
-  const [oemNumber, setOemNumber] = useState("");
-  const [oemSource, setOemSource] = useState<OemSource>("manual");
-  const [shelfCode, setShelfCode] = useState("");
-  const [brand, setBrand] = useState("Genel Uyumlu");
-  const [model, setModel] = useState("");
-  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
-  const [condition, setCondition] = useState("Orijinal Çıkma");
-  const [inStock, setInStock] = useState(true);
-  const [description, setDescription] = useState("");
-  const [previewImages, setPreviewImages] = useState<string[]>([]);
-  const [selectedFormImageIndex, setSelectedFormImageIndex] = useState(0);
-  const [formImageZoom, setFormImageZoom] = useState(1);
-  const [formImageZoomOrigin, setFormImageZoomOrigin] = useState("center center");
+  const [editingProduct, setEditingProduct] = useState<Doc<"products"> | null>(null);
+  const [modalPrefill, setModalPrefill] = useState<ProductFormPrefill | null>(null);
   // Lightbox: ürün tablosundan açıldığında hızlı OEM düzenlemesi için ürünü de taşır.
   const [lightbox, setLightbox] = useState<{ images: string[]; index: number; product?: LightboxProduct } | null>(null);
   const [lightboxOemNumber, setLightboxOemNumber] = useState("");
@@ -149,50 +115,8 @@ export default function AdminProductsPage() {
     setLightboxZoomOriginFromPoint(e.currentTarget, e.clientX, e.clientY);
     setLightboxZoom((current) => Math.min(4, Math.max(1, current + (e.deltaY < 0 ? 0.25 : -0.25))));
   };
-  const resetFormImageZoom = () => {
-    setFormImageZoom(1);
-    setFormImageZoomOrigin("center center");
-  };
-  const setFormImageZoomOriginFromPoint = (target: HTMLElement, clientX: number, clientY: number) => {
-    const rect = target.getBoundingClientRect();
-    const x = Math.min(100, Math.max(0, ((clientX - rect.left) / rect.width) * 100));
-    const y = Math.min(100, Math.max(0, ((clientY - rect.top) / rect.height) * 100));
-    setFormImageZoomOrigin(`${x}% ${y}%`);
-  };
-  const handleFormImageClick = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (formImageZoom > 1) {
-      resetFormImageZoom();
-      return;
-    }
-    setFormImageZoomOriginFromPoint(e.currentTarget, e.clientX, e.clientY);
-    setFormImageZoom(2.25);
-  };
-  const handleFormImageWheel = (e: React.WheelEvent<HTMLButtonElement>) => {
-    e.preventDefault();
-    setFormImageZoomOriginFromPoint(e.currentTarget, e.clientX, e.clientY);
-    setFormImageZoom((current) => Math.min(4, Math.max(1, current + (e.deltaY < 0 ? 0.25 : -0.25))));
-  };
   // Hover preview (floating near cursor)
   const [hoverPreview, setHoverPreview] = useState<{ src: string; x: number; y: number } | null>(null);
-  // Sadece eski kayıtların Convex Storage görsellerini korumak için kullanılır.
-  // Yeni yüklemelerde URL'ler aapaneldeki statik ürün klasörüne yazılır.
-  const [legacyImageStorageIds, setLegacyImageStorageIds] = useState<Id<"_storage">[]>([]);
-  const [uploadingImage, setUploadingImage] = useState(false);
-  const [metaTitle, setMetaTitle] = useState("");
-  const [metaDescription, setMetaDescription] = useState("");
-  const [metaKeywords, setMetaKeywords] = useState("");
-  const [tagsInput, setTagsInput] = useState("");
-
-  // AI Auto-Fill State
-  const [aiGenerating, setAiGenerating] = useState(false);
-  const [aiGeneratingProvider, setAiGeneratingProvider] = useState<"gateway" | null>(null);
-  const [aiHint, setAiHint] = useState("");
-  const [aiError, setAiError] = useState("");
-  const [aiSuccess, setAiSuccess] = useState("");
-  const [reviewCodeConfirmed, setReviewCodeConfirmed] = useState<string | null>(null);
-  const [editableReviewCodes, setEditableReviewCodes] = useState<ReviewCode[]>([]);
-
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const currentCursor = debouncedSearch ? undefined : (cursorStack[currentPage - 1] ?? null);
 
@@ -218,263 +142,53 @@ export default function AdminProductsPage() {
   const continueCursor = pageData?.continueCursor ?? null;
 
   // Mutations & Actions
-  const generateProductDetailsAction = useAction(api.ai.generateProductDetails);
-  const createProduct = useMutation(api.products.create);
+  const lookupOemAction = useAction(api.oem.lookupOem);
   const updateProduct = useMutation(api.products.update);
   const toggleStock = useMutation(api.products.toggleStock);
   const deleteProduct = useMutation(api.products.deleteProduct);
 
-  const resetProductForm = () => {
-    setTitle("");
-    setSlug("");
-    setSlugManuallyEdited(false);
-    setOemNumber("");
-    setOemSource("manual");
-    setShelfCode("");
-    setBrand("Genel Uyumlu");
-    setModel("");
-    setSelectedCategoryId(categories?.[0]?._id || "");
-    setCondition("Orijinal Çıkma");
-    setInStock(true);
-    setDescription("");
-    setPreviewImages([]);
-    setSelectedFormImageIndex(0);
-    resetFormImageZoom();
-    setLegacyImageStorageIds([]);
-    setMetaTitle("");
-    setMetaDescription("");
-    setMetaKeywords("");
-    setTagsInput("");
-    setEditingProduct(null);
-    setAiHint("");
-    setAiError("");
-    setAiSuccess("");
-    setReviewCodeConfirmed(null);
-    setEditableReviewCodes([]);
-  };
-
-  const handleSetCoverImage = (indexToCover: number) => {
-    if (indexToCover <= 0 || indexToCover >= previewImages.length) return;
-    setPreviewImages((prev) => {
-      const copy = [...prev];
-      const [item] = copy.splice(indexToCover, 1);
-      copy.unshift(item);
-      return copy;
-    });
-    setLegacyImageStorageIds((prev) => {
-      if (!prev || prev.length <= indexToCover) return prev;
-      const copy = [...prev];
-      const [item] = copy.splice(indexToCover, 1);
-      copy.unshift(item);
-      return copy;
-    });
-    setSelectedFormImageIndex(0);
-    resetFormImageZoom();
-  };
-
   const handleOpenAddProduct = () => {
-    resetProductForm();
+    setEditingProduct(null);
+    setModalPrefill(null);
     setAddProductModalOpen(true);
   };
 
-  const handleOpenEditProduct = (p: any) => {
+  const handleOpenEditProduct = (p: Doc<"products">) => {
     setEditingProduct(p);
-    setReviewCodeConfirmed(null);
-    setEditableReviewCodes(Array.isArray(p.reviewCodes) ? p.reviewCodes : []);
-    setOemSource(p.oemSource || (p.needsReview ? "unresolved" : "manual"));
-    setTitle(p.title);
-    setSlug(p.slug);
-    setSlugManuallyEdited(true);
-    setOemNumber(p.oemNumber);
-    setShelfCode(p.shelfCode || "");
-    setBrand(p.brand);
-    setModel(p.model || "");
-    setSelectedCategoryId(p.categoryId);
-    setCondition(p.condition);
-    setInStock(p.inStock);
-    setDescription(p.description);
-    setPreviewImages(p.images || []);
-    setSelectedFormImageIndex(0);
-    resetFormImageZoom();
-    setLegacyImageStorageIds(p.imageStorageIds || []);
-    setMetaTitle(p.metaTitle || "");
-    setMetaDescription(p.metaDescription || "");
-    setMetaKeywords(p.metaKeywords || "");
-    setTagsInput(p.tags ? p.tags.join(", ") : "");
-    setAiHint("");
-    setAiError("");
-    setAiSuccess("");
+    setModalPrefill(null);
     setAddProductModalOpen(true);
   };
 
-  // AI Auto Fill Handler
-  const handleAiAutoFill = async () => {
-    if (!oemNumber.trim()) {
-      setAiError("Lütfen önce OEM numarasını girin.");
-      return;
+  // AI Auto Fill Handler (beyindeposu /api/ai/oem-lookup + Convex api.oem.lookupOem fallback)
+  const lookupOemDetails = async (rawOem: string): Promise<OemAssistantData> => {
+    const trimmed = rawOem.trim();
+    const res = await fetch("/api/ai/oem-lookup", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        oemNumber: trimmed,
+        categories: categories?.map((c) => ({
+          _id: c._id,
+          name: c.name,
+          slug: c.slug,
+        })),
+        brands: brands?.map((b) => b.name),
+      }),
+    });
+
+    const json = (await res.json()) as OemAssistantData & { error?: string };
+
+    if (res.ok) {
+      return json;
     }
-
-    setAiGenerating(true);
-    setAiGeneratingProvider("gateway");
-    setAiError("");
-    setAiSuccess("");
-
-    try {
-      const hintText = [
-        aiHint.trim(),
-        brand !== "Genel Uyumlu" ? `Marka: ${brand}` : "",
-      ]
-        .filter(Boolean)
-        .join(" - ");
-
-      const result = await generateProductDetailsAction({
-        oemNumber: oemNumber.trim(),
-        additionalHint: hintText || undefined,
-      });
-
-      if (result) {
-        if (result.title) {
-          setTitle(result.title);
-          if (!slugManuallyEdited) {
-            setSlug(slugify(result.title));
-          }
-        }
-        if (result.brand) setBrand(result.brand);
-        if (result.model) setModel(result.model);
-        if (result.description) setDescription(result.description);
-        if (result.metaTitle) setMetaTitle(result.metaTitle);
-        if (result.metaDescription) setMetaDescription(result.metaDescription);
-        if (result.metaKeywords) setMetaKeywords(result.metaKeywords);
-        if (result.tags && result.tags.length > 0) {
-          setTagsInput(result.tags.join(", "));
-        }
-
-        if (result.categoryId) {
-          setSelectedCategoryId(result.categoryId);
-        } else if (result.categorySlug && categories) {
-          const matched = categories.find((c) => c.slug === result.categorySlug);
-          if (matched) {
-            setSelectedCategoryId(matched._id);
-          }
-        }
-
-        const modelLabel = "Vercel AI Gateway / GLM 5.3 Flash";
-        setAiSuccess(`Ürün bilgileri ${modelLabel} ile başarıyla oluşturuldu.`);
-        setTimeout(() => setAiSuccess(""), 4000);
+    if (res.status === 400 && json.error?.includes("GEMINI_API_KEY")) {
+      const convexResult = await lookupOemAction({ oemNumber: trimmed });
+      if (!convexResult.success) {
+        throw new Error(convexResult.error || "OEM parça bilgileri doğrulanamadı.");
       }
-    } catch (err: any) {
-      setAiError(err?.message || "Detaylar üretilirken hata oluştu.");
-    } finally {
-      setAiGenerating(false);
-      setAiGeneratingProvider(null);
+      return convexResult;
     }
-  };
-
-  // Upload image to the persistent aapanel product media directory.
-  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-
-    setUploadingImage(true);
-    try {
-      const uploadedUrls: string[] = [];
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
-        const formData = new FormData();
-        formData.append("file", file);
-        formData.append("label", oemNumber.trim() || slugify(title) || "product");
-        const result = await fetch("/api/upload", {
-          method: "POST",
-          body: formData,
-        });
-        const payload = await result.json();
-        if (!result.ok || !payload.url) {
-          throw new Error(payload.message || "Görsel yüklenemedi.");
-        }
-        uploadedUrls.push(payload.url);
-      }
-      if (uploadedUrls.length > 0) {
-        // Yeni bir yerel görsel eklenirse, eski signed Convex URL'leri önceliği kaybeder.
-        setLegacyImageStorageIds([]);
-        setPreviewImages((prev) => [...prev, ...uploadedUrls]);
-      }
-    } catch (err) {
-      console.error("Görsel yüklenemedi:", err);
-      alert(err instanceof Error ? err.message : "Görsel yüklenirken bir hata oluştu.");
-    } finally {
-      setUploadingImage(false);
-    }
-  };
-
-  const handleSaveProduct = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title || !oemNumber || !brand) {
-      alert("Lütfen zorunlu alanları (Başlık, OEM No, Marka) doldurunuz.");
-      return;
-    }
-
-    let targetCatId = selectedCategoryId;
-    if (!targetCatId && categories && categories.length > 0) {
-      targetCatId = categories[0]._id;
-    }
-
-    if (!targetCatId) {
-      alert("Lütfen en az bir kategori seçiniz.");
-      return;
-    }
-
-    const tags = tagsInput
-      .split(",")
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0);
-
-    const generatedSlug = slug.trim()
-      ? slug.trim().toLowerCase().replace(/[^a-z0-9-]/g, "-")
-      : slugify(title);
-
-    const images = previewImages.length > 0 ? previewImages : ["/images/catalog-ecu-banner.jpg"];
-
-    const payload: any = {
-      title,
-      slug: generatedSlug,
-      oemNumber,
-      shelfCode: shelfCode.trim() ? shelfCode.trim().toUpperCase() : undefined,
-      categoryId: targetCatId as Id<"categories">,
-      brand,
-      model: model.trim() || undefined,
-      condition,
-      inStock,
-      description: description || `${title} orijinal oto elektronik parça.`,
-      images,
-      imageStorageIds: legacyImageStorageIds.length > 0 ? legacyImageStorageIds : undefined,
-      metaTitle: metaTitle.trim() || undefined,
-      metaDescription: metaDescription.trim() || undefined,
-      metaKeywords: metaKeywords.trim() || undefined,
-      tags: tags.length > 0 ? tags : undefined,
-      oemSource: oemNumber.trim().toUpperCase() === "İNCELEME GEREKLİ"
-        ? (editingProduct?.oemSource === "web" ? "web" : "unresolved")
-        : reviewCodeConfirmed
-          ? "manual"
-          : oemSource,
-      ...(editingProduct?.reviewCodes || editableReviewCodes.length > 0
-        ? { reviewCodes: reviewCodeConfirmed ? [] : editableReviewCodes }
-        : {}),
-      ...(reviewCodeConfirmed && reviewCodeConfirmed === oemNumber.trim().toUpperCase()
-        ? { needsReview: false, reviewReason: "", visibleOemNumber: oemNumber.trim().toUpperCase() }
-        : {}),
-    };
-
-    if (editingProduct) {
-      await updateProduct({
-        id: editingProduct._id,
-        ...payload,
-      });
-    } else {
-      await createProduct(payload);
-    }
-
-    setAddProductModalOpen(false);
-    resetProductForm();
+    throw new Error(json.error || "OEM parça bilgileri doğrulanamadı.");
   };
 
   const handleSaveLightboxOem = async (e: React.FormEvent) => {
@@ -604,32 +318,9 @@ export default function AdminProductsPage() {
     setLightboxOemStatus("");
 
     try {
-      const generated = await generateProductDetailsAction({
-        oemNumber: nextOemNumber,
-        additionalHint: product.brand !== "Genel Uyumlu" ? `Marka: ${product.brand}` : undefined,
-      });
-      const nextTitle = generated.title || product.title;
+      const generated = await lookupOemDetails(nextOemNumber);
       setEditingProduct(product);
-      setTitle(nextTitle);
-      setSlug(slugify(nextTitle) || product.slug);
-      setSlugManuallyEdited(false);
-      setOemNumber(nextOemNumber);
-      setOemSource("manual");
-      setShelfCode(product.shelfCode || "");
-      setBrand(generated.brand || product.brand);
-      setModel(generated.model || "");
-      setSelectedCategoryId(generated.categoryId || product.categoryId);
-      setCondition(generated.condition || product.condition);
-      setInStock(product.inStock);
-      setDescription(generated.description || product.description);
-      setPreviewImages(product.images || []);
-      setLegacyImageStorageIds(product.imageStorageIds || []);
-      setMetaTitle(generated.metaTitle || product.metaTitle || "");
-      setMetaDescription(generated.metaDescription || product.metaDescription || "");
-      setMetaKeywords(generated.metaKeywords || product.metaKeywords || "");
-      setTagsInput(generated.tags?.length ? generated.tags.join(", ") : (product.tags || []).join(", "));
-      setAiError("");
-      setAiSuccess("Yeni OEM ile ürün bilgileri oluşturuldu. Kontrol edip değişiklikleri kaydedin.");
+      setModalPrefill({ ...generated, oemNumber: nextOemNumber });
       closeLightbox();
       setAddProductModalOpen(true);
     } catch (error) {
@@ -1059,550 +750,21 @@ export default function AdminProductsPage() {
         </div>
       </div>
 
-      {/* Add / Edit Product Modal */}
-      <Dialog open={addProductModalOpen} onOpenChange={setAddProductModalOpen}>
-        <DialogContent className="flex max-h-[92vh] max-w-6xl flex-col overflow-hidden">
-          <DialogHeader className="shrink-0">
-            <DialogTitle>{editingProduct ? "Ürünü Düzenle" : "Yeni Ürün Ekle"}</DialogTitle>
-            <DialogDescription>
-              Ürün detaylarını manuel olarak girebilir veya yapay zeka ile otomatik doldurabilirsiniz.
-            </DialogDescription>
-          </DialogHeader>
-
-          <form onSubmit={handleSaveProduct} className="flex min-h-0 flex-1 flex-col pt-2 text-xs">
-            <div className="min-h-0 flex-1 overflow-y-auto pr-1 sm:pr-2">
-              <div className="grid grid-cols-1 gap-6 pb-5 lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]">
-              <section className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 lg:sticky lg:top-0 lg:self-start">
-                <div className="mb-3 flex items-center justify-between">
-                  <div>
-                    <p className="text-sm font-bold text-slate-900">Ürün Görselleri</p>
-                    <p className="mt-0.5 text-[11px] text-slate-500">1. görsel otomatik ana kapak görselidir. Değiştirmek için görseli kapak yapabilirsiniz.</p>
-                  </div>
-                  <span className="rounded-full bg-white px-2.5 py-1 text-[11px] font-bold text-slate-500 shadow-xs">
-                    {previewImages.length} görsel
-                  </span>
-                </div>
-
-                <div className="relative flex aspect-square w-full items-center justify-center overflow-hidden rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  {previewImages[selectedFormImageIndex] ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={handleFormImageClick}
-                        onWheel={handleFormImageWheel}
-                        className={`h-full w-full overflow-hidden ${formImageZoom > 1 ? "cursor-zoom-out" : "cursor-zoom-in"}`}
-                        title={formImageZoom > 1 ? "Normal boyuta dönmek için tıkla" : "Yakınlaştırmak için tıkla"}
-                      >
-                        <img
-                          src={previewImages[selectedFormImageIndex]}
-                          alt="Seçili ürün görseli"
-                          style={{
-                            transform: `scale(${formImageZoom})`,
-                            transformOrigin: formImageZoomOrigin,
-                          }}
-                          className="h-full w-full object-contain transition-transform duration-200"
-                        />
-                      </button>
-
-                      {/* Kapak Görseli Rozeti / Butonu */}
-                      <div className="absolute top-3 left-3 flex items-center gap-1.5">
-                        {selectedFormImageIndex === 0 ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-500 text-white text-[11px] font-bold shadow-md">
-                            <Star className="w-3.5 h-3.5 fill-current" />
-                            <span>Ana Kapak Görseli</span>
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => handleSetCoverImage(selectedFormImageIndex)}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-slate-900/90 hover:bg-amber-600 text-white text-[11px] font-bold shadow-md backdrop-blur-xs transition-all cursor-pointer"
-                            title="Bu görseli ana kapak görseli yap"
-                          >
-                            <Star className="w-3.5 h-3.5 fill-current" />
-                            <span>Bu Görseli Kapak Yap</span>
-                          </button>
-                        )}
-                      </div>
-                    </>
-                  ) : (
-                    <div className="flex flex-col items-center gap-2 text-slate-400">
-                      <ImageIcon className="h-12 w-12" />
-                      <span className="text-xs font-medium">Henüz görsel eklenmedi</span>
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {previewImages.map((img, i) => (
-                    <div
-                      key={i}
-                      className={`group relative h-16 w-16 overflow-hidden rounded-lg border-2 bg-white p-1 transition-all ${
-                        i === selectedFormImageIndex ? "border-blue-600 shadow-sm" : "border-slate-200 hover:border-slate-400"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFormImageIndex(i);
-                          resetFormImageZoom();
-                        }}
-                        className="h-full w-full cursor-pointer"
-                        title={`${i + 1}. görseli seç`}
-                      >
-                        <img src={img} alt={`${i + 1}. ürün görseli`} className="h-full w-full rounded object-contain" />
-                      </button>
-
-                      {/* Kapak Görseli Rozeti */}
-                      {i === 0 && (
-                        <span
-                          className="absolute left-1 bottom-1 px-1 py-0.5 rounded text-[8px] font-black bg-amber-500 text-white shadow-xs leading-none"
-                          title="Ana Kapak Görseli"
-                        >
-                          KAPAK
-                        </span>
-                      )}
-
-                      {/* Diğer görseller için Hızlı Kapak Yap Butonu */}
-                      {i > 0 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleSetCoverImage(i);
-                          }}
-                          className="absolute left-0.5 top-0.5 rounded-full bg-slate-900/80 hover:bg-amber-500 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 cursor-pointer shadow-xs"
-                          title="Kapak Görseli Yap"
-                        >
-                          <Star className="h-2.5 w-2.5 fill-current" />
-                        </button>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPreviewImages((prev) => prev.filter((_, index) => index !== i));
-                          setLegacyImageStorageIds((prev) => prev.filter((_, index) => index !== i));
-                          setSelectedFormImageIndex((current) => Math.max(0, Math.min(current, previewImages.length - 2)));
-                          resetFormImageZoom();
-                        }}
-                        className="absolute -right-1 -top-1 rounded-full bg-red-600 p-0.5 text-white opacity-0 transition-opacity group-hover:opacity-100 cursor-pointer"
-                        aria-label="Görseli kaldır"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    disabled={uploadingImage}
-                    className="flex h-16 w-16 flex-col items-center justify-center rounded-lg border-2 border-dashed border-slate-300 bg-white text-slate-400 transition-colors hover:border-blue-500 hover:text-blue-600 disabled:cursor-wait"
-                  >
-                    {uploadingImage ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
-                    <span className="mt-1 text-[9px] font-bold">Ekle</span>
-                  </button>
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    onChange={handleImageUpload}
-                    className="hidden"
-                  />
-                </div>
-              </section>
-
-              <section className="min-w-0 space-y-4">
-            {/* Required product information */}
-            <section className="overflow-hidden rounded-2xl border border-blue-200 bg-white shadow-sm">
-              <div className="flex items-center justify-between gap-3 border-b border-blue-100 bg-blue-50/70 px-4 py-3">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-blue-100 text-blue-700">
-                    <CheckCircle2 className="h-4 w-4" />
-                  </span>
-                  <div className="min-w-0">
-                    <h3 className="text-sm font-bold text-slate-900">Zorunlu bilgiler</h3>
-                  </div>
-                </div>
-              </div>
-
-              <div className="space-y-4 p-4">
-                <div className="rounded-xl border border-indigo-200 bg-gradient-to-br from-indigo-50/80 via-white to-purple-50/70 p-3.5">
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-indigo-100 text-indigo-700">
-                        <Cpu className="h-4 w-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <p className="text-xs font-bold text-slate-900">OEM kodu ile otomatik doldur</p>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <a
-                        href={buildGoogleAiSearchUrl(oemNumber)}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        role="button"
-                        aria-label={`${oemNumber || "OEM kodu"} kodunu Google'da ara`}
-                        aria-disabled={!oemNumber.trim() || oemNumber.trim().toUpperCase() === "İNCELEME GEREKLİ"}
-                        onClick={(event) => {
-                          if (!oemNumber.trim() || oemNumber.trim().toUpperCase() === "İNCELEME GEREKLİ") {
-                            event.preventDefault();
-                          }
-                        }}
-                        className="relative z-20 inline-flex h-9 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 text-[10px] font-bold text-blue-700 pointer-events-auto transition-colors hover:border-blue-300 hover:bg-blue-100 hover:text-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 aria-disabled:pointer-events-none aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-                        title="OEM kodunu Google AI Mode'da ara"
-                      >
-                        <Search className="h-3.5 w-3.5" />
-                        <span>Ara</span>
-                      </a>
-                      <Input
-                        placeholder="Örn: 0281001781, 8200000000"
-                        value={oemNumber}
-                        onChange={(e) => {
-                          setOemNumber(e.target.value);
-                          setOemSource("manual");
-                          if (reviewCodeConfirmed && reviewCodeConfirmed !== e.target.value.trim().toUpperCase()) {
-                            setReviewCodeConfirmed(null);
-                          }
-                        }}
-                        className="min-w-0 flex-1 font-mono text-xs"
-                        required
-                      />
-                    </div>
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={handleAiAutoFill}
-                      disabled={aiGenerating || !oemNumber.trim()}
-                      className="h-9 w-full shrink-0 gap-1.5 bg-purple-600 text-xs font-semibold text-white shadow-xs hover:bg-purple-700 sm:w-auto"
-                      title="Vercel AI Gateway üzerinden GLM 5.3 Flash ve Exa ile üretir"
-                    >
-                      {aiGenerating && aiGeneratingProvider === "gateway" ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="h-3.5 w-3.5" />
-                      )}
-                      <span>{aiGenerating && aiGeneratingProvider === "gateway" ? "Analiz ediliyor..." : "AI ile doldur"}</span>
-                    </Button>
-                  </div>
-
-                </div>
-
-                <div className="space-y-1">
-                  {editingProduct?.needsReview && editableReviewCodes.length > 0 && (
-                    <div className="mt-2 w-full rounded-xl border border-amber-200 bg-amber-50/70 p-2.5">
-                      <div className="flex items-center">
-                        <div className="flex min-w-0 items-start gap-2">
-                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-amber-100 text-amber-700">
-                            <Search className="h-3 w-3" />
-                          </span>
-                          <div className="min-w-0">
-                            <p className="text-[10px] font-bold uppercase tracking-wide text-amber-900">Muhtemel kodlar</p>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="mt-2 space-y-1">
-                        {editableReviewCodes.map((candidate: ReviewCode) => (
-                          <div key={`${candidate.kind}-${candidate.code}`} className="flex min-w-0 flex-wrap items-center gap-1 rounded-lg border border-amber-100 bg-white px-2 py-1.5">
-                            <span className="min-w-0 flex-1 truncate font-mono text-[10px] font-bold leading-4 text-slate-900" title={candidate.code}>
-                              {candidate.code}
-                            </span>
-                            <span
-                              className="max-w-[8rem] shrink-0 truncate text-right text-[8px] font-semibold leading-3 text-slate-400 sm:max-w-[10rem]"
-                              title={`${candidate.kind === "oem_candidate" ? "OEM adayı" : "Üretici"} · ${candidate.source === "web" ? "Web araması" : candidate.source === "image" ? "Görsel" : candidate.source === "manual" ? "Manuel" : "Kaynak belirsiz"}`}
-                            >
-                              {candidate.kind === "oem_candidate" ? "OEM adayı" : "Üretici"} · {candidate.source === "web" ? "Web" : candidate.source === "image" ? "Görsel" : candidate.source === "manual" ? "Manuel" : "Belirsiz"}
-                              {typeof candidate.confidence === "number" ? ` · ${Math.round(candidate.confidence * 100)}%` : ""}
-                            </span>
-                            <a
-                              href={buildGoogleAiSearchUrl(candidate.code)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              role="button"
-                              onClick={(event) => {
-                                event.preventDefault();
-                                event.stopPropagation();
-                                window.open(event.currentTarget.href, "_blank", "noopener,noreferrer");
-                              }}
-                              title={`Google'da ara: ${candidate.code}`}
-                              aria-label={`${candidate.code} kodunu Google'da ara`}
-                              className="relative z-20 inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 text-[9px] font-bold text-blue-700 pointer-events-auto transition-colors hover:border-blue-300 hover:bg-blue-100 hover:text-blue-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400"
-                            >
-                              <Search className="h-3 w-3" />
-                              <span>Ara</span>
-                            </a>
-                            <Button
-                              type="button"
-                              size="sm"
-                              onClick={() => {
-                                setOemNumber(candidate.code);
-                                setOemSource("manual");
-                                setReviewCodeConfirmed(candidate.code.trim().toUpperCase());
-                                setAiError("");
-                                setAiSuccess(`OEM adayı ${candidate.code} seçildi. Google Görseller'de doğrulayıp kaydettiğinde inceleme durumu kaldırılacak.`);
-                              }}
-                              className="h-6 shrink-0 whitespace-nowrap bg-emerald-600 px-2 text-[9px] font-bold text-white hover:bg-emerald-700"
-                            >
-                              <Check className="mr-1 h-3 w-3" />
-                              Bunu kullan
-                            </Button>
-                            <Button
-                              type="button"
-                              size="sm"
-                              variant="outline"
-                              onClick={() => {
-                                setEditableReviewCodes((current) => current.filter((item) => (
-                                  !(item.kind === candidate.kind && item.code === candidate.code)
-                                )));
-                                if (reviewCodeConfirmed === candidate.code.trim().toUpperCase()) {
-                                  setReviewCodeConfirmed(null);
-                                }
-                                setAiSuccess(`OEM adayı ${candidate.code} kaldırıldı. Değişiklik ürünü kaydettiğinizde kalıcı olur.`);
-                              }}
-                              className="h-6 shrink-0 whitespace-nowrap border-red-200 px-2 text-[9px] font-bold text-red-600 hover:border-red-300 hover:bg-red-50 hover:text-red-700"
-                            >
-                              <Trash2 className="mr-1 h-3 w-3" />
-                              Kaldır
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  <div className="space-y-1">
-                    <label className="block text-[10px] font-semibold text-slate-700">Ek ipucu <span className="font-normal text-slate-400">(isteğe bağlı)</span></label>
-                    <Input
-                      placeholder="Örn: Peugeot 307 ön sağ cam motoru, 1.6 HDi, 2005"
-                      value={aiHint}
-                      onChange={(e) => setAiHint(e.target.value)}
-                      className="h-8 border-indigo-200 bg-white text-xs font-medium placeholder:text-slate-400 focus:border-indigo-500"
-                    />
-                  </div>
-                  <div className="flex items-start gap-1.5 rounded-lg border border-amber-200/90 bg-amber-50/90 px-2.5 py-1.5 text-[10.5px] text-amber-800">
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
-                    <span><strong>Kontrol et:</strong> AI teknik detaylarda veya uyumlulukta hata yapabilir; kaydetmeden önce bilgileri doğrula.</span>
-                  </div>
-                  {aiError && <p className="text-[11px] font-medium text-red-600">{aiError}</p>}
-                  {aiSuccess && <p className="text-[11px] font-medium text-emerald-600">{aiSuccess}</p>}
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700">Ürün Başlığı *</label>
-                  <Input
-                    placeholder="Örn: Renault Megane 2 Motor Beyni (ECU) Bosch 0281001781 Orijinal Çıkma"
-                    value={title}
-                    onChange={(e) => {
-                      setTitle(e.target.value);
-                      if (!slugManuallyEdited) {
-                        setSlug(slugify(e.target.value));
-                      }
-                    }}
-                    className="text-xs font-semibold"
-                    required
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Araç Markası *</label>
-                    <select
-                      value={brand}
-                      onChange={(e) => setBrand(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
-                      required
-                    >
-                      <option value="Genel Uyumlu">Genel Uyumlu</option>
-                      {brands?.map((b) => (
-                        <option key={b._id} value={b.name}>
-                          {b.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Kategori *</label>
-                    <select
-                      value={selectedCategoryId}
-                      onChange={(e) => setSelectedCategoryId(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
-                      required
-                    >
-                      {categories?.map((c) => (
-                        <option key={c._id} value={c._id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* Optional product details */}
-            <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-              <div className="flex items-center gap-2.5 border-b border-slate-100 bg-slate-50/80 px-4 py-3">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-200/80 text-slate-600">
-                  <SlidersHorizontal className="h-4 w-4" />
-                </span>
-                <div>
-                  <h3 className="text-sm font-bold text-slate-900">Ürün detayları</h3>
-                  <p className="mt-0.5 text-[11px] text-slate-500">Uyumluluk, stok, açıklama ve arama görünürlüğünü zenginleştiren isteğe bağlı alanlar.</p>
-                </div>
-              </div>
-
-              <div className="space-y-4 p-4">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Raf / Depo Kodu</label>
-                    <Input
-                      placeholder="Örn: 201.07.0069, A12-04"
-                      value={shelfCode}
-                      onChange={(e) => setShelfCode(e.target.value)}
-                      className="font-mono text-xs"
-                    />
-                    <p className="text-[10px] leading-4 text-slate-400">Yalnızca depo içi takip için kullanılır.</p>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Uyumlu Model / Seri</label>
-                    <Input
-                      placeholder="Örn: Megane 2, Clio 3"
-                      value={model}
-                      onChange={(e) => setModel(e.target.value)}
-                      className="text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Parça Durumu</label>
-                    <select
-                      value={condition}
-                      onChange={(e) => setCondition(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
-                    >
-                      <option value="Orijinal Çıkma">Orijinal Çıkma</option>
-                      <option value="Sıfır - Orijinal">Sıfır - Orijinal</option>
-                      <option value="Revizyonlu">Revizyonlu</option>
-                      <option value="Sıfırlanmış - Virgin">Sıfırlanmış - Virgin</option>
-                    </select>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Stok Durumu</label>
-                    <select
-                      value={inStock ? "true" : "false"}
-                      onChange={(e) => setInStock(e.target.value === "true")}
-                      className="h-9 w-full rounded-lg border border-slate-200 bg-white px-3 text-xs font-medium text-slate-700 focus:border-blue-500 focus:outline-none"
-                    >
-                      <option value="true">Stokta Var (Satışa Hazır)</option>
-                      <option value="false">Tükendi / Stokta Yok</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700">Detaylı Açıklama</label>
-                  <Textarea
-                    rows={10}
-                    placeholder="Parça özellikleri, soket pin kontrolleri ve kullanım alanları..."
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    className="min-h-[220px] resize-y text-xs"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-bold text-slate-700">Arama Etiketleri (Tags)</label>
-                  <Input
-                    placeholder="Virgülle ayırarak girin: 0281001781, Megane 2, ECU, Bosch"
-                    value={tagsInput}
-                    onChange={(e) => setTagsInput(e.target.value)}
-                    className="text-xs"
-                  />
-                </div>
-
-                <div className="space-y-3 border-t border-slate-100 pt-4">
-                  <div>
-                    <p className="text-xs font-bold text-slate-800">SEO ve bağlantı</p>
-                    <p className="mt-0.5 text-[11px] text-slate-500">Arama motoru başlık ve açıklamasını buradan kontrol edebilirsiniz.</p>
-                  </div>
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">URL / Slug</label>
-                    <Input
-                      value={slug}
-                      onChange={(e) => {
-                        setSlug(slugify(e.target.value));
-                        setSlugManuallyEdited(true);
-                      }}
-                      className="font-mono text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Meta Başlık</label>
-                    <Input
-                      value={metaTitle}
-                      onChange={(e) => setMetaTitle(e.target.value)}
-                      className="text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Meta Açıklama</label>
-                    <Textarea
-                      rows={3}
-                      value={metaDescription}
-                      onChange={(e) => setMetaDescription(e.target.value)}
-                      className="resize-y text-xs"
-                    />
-                  </div>
-                  <div className="space-y-1">
-                    <label className="font-bold text-slate-700">Meta Anahtar Kelimeler</label>
-                    <Input
-                      value={metaKeywords}
-                      onChange={(e) => setMetaKeywords(e.target.value)}
-                      className="text-xs"
-                    />
-                  </div>
-                </div>
-              </div>
-            </section>
-              </section>
-              </div>
-
-            </div>
-
-            {/* Form Actions */}
-            <div className="relative z-10 flex shrink-0 items-center justify-end gap-2 border-t border-slate-200 bg-white pt-3 shadow-[0_-8px_18px_-18px_rgba(15,23,42,0.45)]">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => setAddProductModalOpen(false)}
-                className="text-xs"
-              >
-                Vazgeç
-              </Button>
-              <Button
-                type="submit"
-                size="sm"
-                className="bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-5 cursor-pointer shadow-xs"
-              >
-                {editingProduct ? "Değişiklikleri Kaydet" : "Ürünü Kaydet"}
-              </Button>
-            </div>
-          </form>
-        </DialogContent>
-      </Dialog>
+      {/* Add / Edit Product Modal (beyindeposu ProductFormModal) */}
+      <ProductFormModal
+        open={addProductModalOpen}
+        onOpenChange={(nextOpen) => {
+          setAddProductModalOpen(nextOpen);
+          if (!nextOpen) {
+            setEditingProduct(null);
+            setModalPrefill(null);
+          }
+        }}
+        product={editingProduct}
+        prefillData={modalPrefill}
+        categories={categories}
+        brands={brands}
+      />
 
       {/* ── Floating Hover Preview ── */}
       {hoverPreview && (
