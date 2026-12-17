@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import {
   absoluteUrl,
+  buildBreadcrumbJsonLd,
   metadataDescription,
   plainText,
   PRODUCT_IMAGE_PLACEHOLDER,
@@ -109,11 +110,21 @@ export default async function ProductDetailPage({ params }: ProductRouteProps) {
     },
   };
 
+  const breadcrumbJsonLd = buildBreadcrumbJsonLd([
+    { name: "Ana Sayfa", path: "/" },
+    { name: "Ürünler", path: "/urunler" },
+    { name: product.title, path: `/urunler/${product.slug}` },
+  ]);
+
   return (
     <>
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{ __html: serializeJsonLd(structuredData) }}
+      />
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: serializeJsonLd(breadcrumbJsonLd) }}
       />
       <ProductDetailClient slug={slug} />
     </>

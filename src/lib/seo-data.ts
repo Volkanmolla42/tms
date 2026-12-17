@@ -23,3 +23,17 @@ const fetchProductBySlugCached = unstable_cache(
 export const getPublicProductBySlug = cache(async (slug: string) => {
   return fetchProductBySlugCached(slug);
 });
+
+const fetchPublicSiteSettingsCached = unstable_cache(
+  async () => {
+    const client = getConvexHttpClient();
+    if (!client) return null;
+    return client.query(api.siteSettings.get, {});
+  },
+  ["public-site-settings"],
+  { revalidate: 3600 },
+);
+
+export const getPublicSiteSettings = cache(async () => {
+  return fetchPublicSiteSettingsCached();
+});
